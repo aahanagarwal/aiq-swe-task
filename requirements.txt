@@ -1,0 +1,49 @@
+# ============================================================
+# Guarded AI Agent — Python Dependencies
+# ============================================================
+
+# --- Core Web Framework ---
+fastapi==0.112.2
+starlette==0.38.2
+uvicorn[standard]==0.32.1
+python-multipart==0.0.12
+
+# --- LLM Integration (Groq via OpenAI-compatible API) ---
+openai>=1.0.0
+
+# --- MCP (Model Context Protocol) SDK ---
+mcp==1.2.0
+
+# --- Database & ORM ---
+sqlalchemy==2.0.36
+aiosqlite==0.20.0
+greenlet>=3.0.0
+alembic==1.14.0
+
+# --- Data Validation ---
+pydantic==2.10.3
+pydantic-settings==2.6.1
+
+# --- Frontend Dashboard ---
+streamlit==1.45.0
+streamlit-autorefresh>=1.0.1
+plotly==5.24.1
+pandas==2.2.3
+
+# --- HTTP Client (for dashboard → API calls) ---
+httpx==0.28.1
+
+# --- Async Utilities ---
+anyio==4.7.0
+
+# --- Utilities ---
+python-dotenv==1.0.1
+rich==13.9.4
+structlog==24.4.0
+cachetools==5.5.0
+tenacity==9.0.0
+python-dateutil==2.9.0
+
+# --- Development ---
+pytest==8.3.4
+pytest-asyncio==0.24.0
