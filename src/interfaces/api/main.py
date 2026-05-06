@@ -28,6 +28,11 @@ import dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+import sys
+import asyncio
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+
 # Load environment variables from .env file at import time
 dotenv.load_dotenv()
 
@@ -129,6 +134,13 @@ async def lifespan(app: FastAPI):
                 async with self._sf() as s:
                     repo = self._R(s)
                     result = await repo.create_pending_approval(**kwargs)
+                    await s.commit()
+                    return result
+
+            async def expire_approval(self, approval_id):
+                async with self._sf() as s:
+                    repo = self._R(s)
+                    result = await repo.expire_approval(approval_id)
                     await s.commit()
                     return result
 

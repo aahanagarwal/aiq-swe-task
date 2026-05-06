@@ -88,7 +88,7 @@ class InjectionCheckResult:
 
 def check_for_injection(
     tool_name: str,
-    arguments: dict[str, Any],
+    arguments: Optional[dict[str, Any]] = None,
     conversation_context: Optional[str] = None,
 ) -> InjectionCheckResult:
     """
@@ -105,9 +105,10 @@ def check_for_injection(
     texts_to_scan: list[str] = []
 
     # Scan string argument values
-    for key, value in arguments.items():
-        if isinstance(value, str):
-            texts_to_scan.append(value)
+    if arguments:
+        for key, value in arguments.items():
+            if isinstance(value, str):
+                texts_to_scan.append(value)
 
     # Also scan the conversation context if provided
     if conversation_context:
@@ -168,7 +169,7 @@ def check_for_injection(
 
 async def check_for_injection_with_llm(
     tool_name: str,
-    arguments: dict[str, Any],
+    arguments: Optional[dict[str, Any]],
     conversation_context: str,
     openai_client: Any,  # openai.AsyncOpenAI configured for Groq
     model: str = "llama-3.3-70b-versatile",

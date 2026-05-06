@@ -18,7 +18,8 @@ hr { margin: 1rem 0 !important; border-color: var(--border) !important; }
 </style>
 """, unsafe_allow_html=True)
 
-API_BASE = "http://localhost:8000"
+import os
+API_BASE = os.getenv("API_BASE_URL", "http://localhost:8000")
 
 st.markdown("""
 <div style="padding: 0 0 1rem 0;">
@@ -36,7 +37,7 @@ with st.form("add_mcp_server_form"):
     
     server_id = st.text_input("Server ID", placeholder="e.g., github, local_db, weather_api")
     command = st.text_input("Command", placeholder="e.g., npx, python, docker")
-    args_str = st.text_input("Arguments (comma separated)", placeholder="e.g., -y, @modelcontextprotocol/server-github")
+    args_str = st.text_input("Arguments", placeholder="e.g., -y @modelcontextprotocol/server-github")
     
     st.markdown("### Environment Variables (Optional)")
     env_str = st.text_area("Key=Value pairs (one per line)", placeholder="GITHUB_PERSONAL_ACCESS_TOKEN=ghp_...\nDB_PASSWORD=secret")
@@ -47,7 +48,8 @@ with st.form("add_mcp_server_form"):
         if not server_id or not command:
             st.error("Server ID and Command are required.")
         else:
-            args = [a.strip() for a in args_str.split(",") if a.strip()]
+            import shlex
+            args = shlex.split(args_str)
             
             env = {}
             for line in env_str.split("\n"):

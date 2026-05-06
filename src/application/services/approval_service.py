@@ -76,7 +76,7 @@ class ApprovalService:
                 return None
             # Also update the audit log entry decision
             await repo.update_decision(
-                approval_id,  # audit_log entry id == approval_id
+                result["audit_log_id"],
                 PolicyDecision.REJECTED,
             )
             await session.commit()

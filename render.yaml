@@ -1,0 +1,35 @@
+# ============================================================
+# Guarded AI Agent — Render Blueprint
+# ============================================================
+# Deploy both Backend (FastAPI) and Frontend (Streamlit) in one click.
+
+services:
+  # 1. Backend Web Service (FastAPI)
+  - type: web
+    name: aiq-task-be
+    runtime: docker
+    dockerContext: .
+    dockerCommand: uvicorn src.interfaces.api.main:app --host 0.0.0.0 --port 8000
+    plan: free
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false
+      - key: SQL_ECHO
+        value: "false"
+      - key: APPROVAL_TIMEOUT_SECONDS
+        value: "300"
+    disk:
+      name: agent-data
+      mountPath: /app/data
+      sizeGB: 1
+
+  # 2. Frontend Web Service (Streamlit)
+  - type: web
+    name: aiq-task-fe
+    runtime: docker
+    dockerContext: .
+    dockerCommand: streamlit run src/interfaces/dashboard/app.py --server.port 8501 --server.address 0.0.0.0
+    plan: free
+    envVars:
+      - key: API_BASE_URL
+        value: https://aiq-task-aahan.onrender.com

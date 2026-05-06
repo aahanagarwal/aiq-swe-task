@@ -63,12 +63,22 @@ def mcp_tool_to_openai(discovered: DiscoveredTool) -> dict[str, Any]:
     if schema.get("type") != "object":
         schema = {"type": "object", "properties": schema}
 
+    def strip_defaults(obj: Any) -> Any:
+        """Recursively remove 'default' keys from JSON schema."""
+        if isinstance(obj, dict):
+            return {k: strip_defaults(v) for k, v in obj.items() if k != "default"}
+        elif isinstance(obj, list):
+            return [strip_defaults(item) for item in obj]
+        return obj
+
+    clean_schema = strip_defaults(schema)
+
     return {
         "type": "function",
         "function": {
             "name": discovered.name,
             "description": discovered.description or f"Execute the {discovered.name} tool.",
-            "parameters": schema,
+            "parameters": clean_schema,
         },
     }
 
@@ -113,7 +123,7 @@ class LLMClient:
     @retry(
         retry=retry_if_exception_type((RateLimitError, APIConnectionError)),
         stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
+        wait=wait_exponential(multiplier=1, min=2, max=60),
         reraise=True,
     )
     async def create_message(

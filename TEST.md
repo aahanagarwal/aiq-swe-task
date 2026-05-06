@@ -78,11 +78,11 @@ Go to the **🔌 MCP Servers** page. You can dynamically connect external or cus
 
 ### Test 1: External Node.js MCP Addition
 1. Fill out the **Server Configuration** form:
-   - **Server ID**: `everything_mcp`
+   - **Server ID**: `memory_mcp`
    - **Command**: `npx`
-   - **Arguments**: `-y, @modelcontextprotocol/server-everything`
+   - **Arguments**: `-y @modelcontextprotocol/server-memory`
 2. Click **🔌 Connect Server**.
-3. **Expected:** A success message and balloons will appear. The server is saved to `mcp_servers.json`. Scroll down to the "Currently Discovered Tools" list to verify its tools are now registered.
+3. **Expected:** A success message and balloons will appear. The server is saved to `mcp_servers.json`. Scroll down to the "Currently Discovered Tools" list to verify its tools (from `@modelcontextprotocol/server-memory`) are now registered.
 
 ### Test 2: Custom Python MCP Addition
 1. If you have a custom MCP server script (e.g., `my_custom_server.py`), you can add it here too:

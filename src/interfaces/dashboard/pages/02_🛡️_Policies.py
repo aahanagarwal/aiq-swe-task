@@ -21,7 +21,8 @@ html, body, [data-testid="stApp"] { font-family: 'Inter', sans-serif !important;
 </style>
 """, unsafe_allow_html=True)
 
-API_BASE = "http://localhost:8000"
+import os
+API_BASE = os.getenv("API_BASE_URL", "http://localhost:8000")
 
 
 def fetch_policies():

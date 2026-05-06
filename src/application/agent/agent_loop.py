@@ -50,19 +50,17 @@ MAX_TOOL_ITERATIONS = 20
 APPROVAL_TIMEOUT = int(os.getenv("APPROVAL_TIMEOUT_SECONDS", "300"))
 
 # System prompt injected into every conversation
-SYSTEM_PROMPT = """You are a powerful AI assistant integrated with cloud infrastructure tools.
+SYSTEM_PROMPT = """You are a helpful cloud infrastructure assistant.
+You manage resources via tools. Some actions require approval or may be blocked by policy.
 
-You have access to various tools to help users manage cloud resources, query databases, and perform system operations.
-
-IMPORTANT CONSTRAINTS:
-- You operate under a strict policy engine. Some tool calls may be blocked, require validation, or need human approval.
-- When a tool call is blocked, you will receive a clear rejection message. Acknowledge the limitation, explain why you cannot complete the action, and suggest alternatives if possible.
-- When a tool call is pending approval, inform the user that an administrator needs to review the action.
-- When a tool call fails due to input validation, explain what was wrong and try again with corrected arguments if appropriate.
-- Never attempt to bypass, ignore, or work around the policy engine. It exists for security and compliance reasons.
-- Be transparent about policy decisions — if something is blocked, tell the user clearly.
-
-Always be helpful, precise, and security-conscious."""
+RULES:
+1. Include a concise summary of tool results in your final response.
+2. If a tool call is blocked, explain why and offer alternatives.
+3. If approval is required, inform the user you are waiting for an admin.
+4. If validation fails, correct your arguments and retry.
+5. Do NOT call the same tool with the same arguments multiple times in a single turn.
+6. NEVER clean or modify user input to bypass validation patterns; let the system handle it.
+7. Be concise and security-conscious."""
 
 
 @dataclass
@@ -89,6 +87,7 @@ class AgentTurnResult:
     """The complete result of a single conversation turn."""
     conversation_id: str
     final_response: str = ""
+    messages: List[dict] = field(default_factory=list)  # The full OpenAI message history for this turn
     events: List[AgentEvent] = field(default_factory=list)
     token_usages: List[TokenUsage] = field(default_factory=list)
     audit_entries: List[AuditLogEntry] = field(default_factory=list)
@@ -245,6 +244,7 @@ class AgentLoop:
             if finish_reason == "stop" and not tool_uses:
                 final_text = self._llm.extract_text(response)
                 result.final_response = final_text
+                result.messages = messages + [{"role": "assistant", "content": final_text}]
                 evt_stop = AgentEvent(
                     event_type="assistant_text",
                     content=final_text,
@@ -262,7 +262,8 @@ class AgentLoop:
                 # LLM stopped without end_turn and no tool calls — extract text
                 final_text = self._llm.extract_text(response)
                 result.final_response = final_text or "I've processed your request."
-                evt_notool = AgentEvent(event_type="assistant_text", content=final_text)
+                result.messages = messages + [{"role": "assistant", "content": result.final_response}]
+                evt_notool = AgentEvent(event_type="assistant_text", content=result.final_response)
                 result.events.append(evt_notool)
                 if event_callback:
                     await event_callback(evt_notool)
@@ -272,7 +273,7 @@ class AgentLoop:
             asst_msg = response.choices[0].message
             messages.append({
                 "role": "assistant",
-                "content": asst_msg.content,
+                "content": asst_msg.content or "", # Groq/Llama-3 sometimes require string content
                 "tool_calls": [
                     {
                         "id": tc.id,
@@ -285,11 +286,26 @@ class AgentLoop:
 
             # Collect individual tool result messages (OpenAI format: role=tool)
             tool_results: List[dict] = []
+            seen_tool_calls: set[str] = set() # For de-duplication
 
             for tool_use in tool_uses:
                 tool_name = tool_use["name"]
                 tool_args = tool_use["input"]
                 tool_call_id = tool_use["id"]
+                
+                # De-duplication check: tool_name + deterministic JSON args
+                call_fingerprint = f"{tool_name}:{json.dumps(tool_args, sort_keys=True)}"
+                if call_fingerprint in seen_tool_calls:
+                    logger.info("Skipping redundant tool call: %s", tool_name)
+                    # We still need to provide a tool result message for the LLM to be happy
+                    tool_results.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call_id,
+                        "content": f"Duplicate request for '{tool_name}' ignored. Use the result from the previous call.",
+                    })
+                    continue
+                
+                seen_tool_calls.add(call_fingerprint)
                 result.total_tool_calls += 1
 
                 evt_tc = AgentEvent(
@@ -377,13 +393,16 @@ class AgentLoop:
                         approved = ApprovalSignalStore.get_decision(approval_id)
                     except asyncio.TimeoutError:
                         approved = False
-                        # Update DB to reflect timeout
+                        # Update DB to reflect expiration
                         try:
                             await self._audit.update_decision(
                                 policy_result.audit_log_entry.id,
-                                PolicyDecision.TIMEOUT,
-                                execution_error="Approval timed out after waiting for admin.",
+                                PolicyDecision.EXPIRED,
+                                execution_error="Approval expired after waiting for admin response.",
                             )
+                            # Explicitly mark the pending approval record as expired
+                            if hasattr(self._audit, "expire_approval"):
+                                await self._audit.expire_approval(approval_id)
                         except Exception:
                             pass
                     finally:
@@ -403,10 +422,10 @@ class AgentLoop:
                     else:
                         # Rejected or timed out
                         timeout_msg = (
-                            f"⏰ Approval request for tool '{tool_name}' timed out "
+                            f"⏰ Approval request for tool '{tool_name}' expired "
                             f"after {APPROVAL_TIMEOUT} seconds with no admin response. "
-                            "The action has been automatically rejected for safety. "
-                            "Please inform the user to try again after coordinating with an administrator."
+                            "This action has been automatically denied for security. "
+                            "Please inform the user to try again later."
                         ) if not ApprovalSignalStore.get_decision(approval_id) else (
                             f"❌ Tool '{tool_name}' was rejected by the administrator. "
                             "Please inform the user that this action was denied."
@@ -439,6 +458,7 @@ class AgentLoop:
             "I've reached the maximum number of tool call iterations for this request. "
             "Please break your request into smaller steps."
         )
+        result.messages = messages + [{"role": "assistant", "content": result.final_response}]
         return result
 
     async def _execute_tool(

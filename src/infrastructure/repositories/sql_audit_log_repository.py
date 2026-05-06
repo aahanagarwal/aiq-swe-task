@@ -230,7 +230,11 @@ class SqlAuditLogRepository(AbstractAuditLogRepository):
         return self._approval_to_dict(orm)
 
     async def get_pending_approvals_list(self) -> List[dict]:
-        """Return all approvals currently pending admin action."""
+        """Return all approvals currently pending admin action. Also clears stale ones."""
+        # Auto-cleanup stale ones first
+        from src.application.agent.agent_loop import APPROVAL_TIMEOUT
+        await self.expire_stale_approvals(timeout_seconds=APPROVAL_TIMEOUT)
+
         result = await self._session.execute(
             select(PendingApprovalORM)
             .where(PendingApprovalORM.status == "pending")
@@ -244,6 +248,42 @@ class SqlAuditLogRepository(AbstractAuditLogRepository):
         )
         orm = result.scalar_one_or_none()
         return self._approval_to_dict(orm) if orm else None
+
+    async def expire_approval(self, approval_id: str) -> Optional[dict]:
+        """Mark a specific approval as expired."""
+        result = await self._session.execute(
+            select(PendingApprovalORM).where(PendingApprovalORM.id == approval_id)
+        )
+        orm = result.scalar_one_or_none()
+        if orm and orm.status == "pending":
+            orm.status = "expired"
+            orm.decided_at = datetime.now(timezone.utc)
+            orm.admin_comment = "Automatically expired due to timeout."
+            await self._session.commit()
+            return self._approval_to_dict(orm)
+        return None
+
+    async def expire_stale_approvals(self, timeout_seconds: int = 300) -> int:
+        """Mark all pending approvals older than timeout as expired."""
+        cutoff = datetime.now(timezone.utc).timestamp() - timeout_seconds
+        cutoff_dt = datetime.fromtimestamp(cutoff, tz=timezone.utc)
+
+        result = await self._session.execute(
+            select(PendingApprovalORM)
+            .where(PendingApprovalORM.status == "pending")
+            .where(PendingApprovalORM.created_at < cutoff_dt)
+        )
+        stale = result.scalars().all()
+        for orm in stale:
+            orm.status = "expired"
+            orm.decided_at = datetime.now(timezone.utc)
+            orm.admin_comment = f"Expired after {timeout_seconds}s timeout."
+
+        if stale:
+            await self._session.commit()
+            logger.info("Auto-expired %d stale approval requests.", len(stale))
+        
+        return len(stale)
 
     async def decide_approval(
         self, approval_id: str, approved: bool, admin_comment: str = ""

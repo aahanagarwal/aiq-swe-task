@@ -45,6 +45,9 @@ class PolicyDecision(str, Enum):
     TIMEOUT = "TIMEOUT"
     """Human approval was not received within the configured timeout window."""
 
+    EXPIRED = "EXPIRED"
+    """The approval request has expired and is no longer valid."""
+
 
 @dataclass
 class AuditLogEntry:

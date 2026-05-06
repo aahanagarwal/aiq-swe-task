@@ -163,7 +163,8 @@ with st.sidebar:
     # API connectivity indicator
     import httpx
     try:
-        api_base = "http://localhost:8000"
+        import os
+        api_base = os.getenv("API_BASE_URL", "http://localhost:8000")
         resp = httpx.get(f"{api_base}/health", timeout=2.0)
         if resp.status_code == 200:
             health = resp.json()
@@ -233,7 +234,8 @@ col1, col2, col3 = st.columns(3)
 # We'll fetch some quick stats for the home page
 import httpx
 try:
-    api_base = "http://localhost:8000"
+    import os
+    api_base = os.getenv("API_BASE_URL", "http://localhost:8000")
     
     # Policies count
     p_resp = httpx.get(f"{api_base}/api/policies", timeout=2.0)

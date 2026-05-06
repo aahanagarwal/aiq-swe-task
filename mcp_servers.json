@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "memory_mcp": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory"
+      ],
+      "env": {}
+    }
+  }
+}

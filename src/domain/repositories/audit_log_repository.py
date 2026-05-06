@@ -67,3 +67,36 @@ class AbstractAuditLogRepository(ABC):
     ) -> dict:
         """Return aggregated token usage stats, optionally scoped to a conversation."""
         ...
+
+    @abstractmethod
+    async def create_pending_approval(
+        self,
+        audit_log_id: str,
+        conversation_id: str,
+        tool_name: str,
+        tool_args: dict,
+    ) -> str:
+        """Create a new pending approval record and return its ID."""
+        ...
+
+    @abstractmethod
+    async def get_pending_approvals_list(self) -> List[dict]:
+        """Return all approvals currently pending admin action."""
+        ...
+
+    @abstractmethod
+    async def decide_approval(
+        self, approval_id: str, approved: bool, admin_comment: str = ""
+    ) -> Optional[dict]:
+        """Record an admin decision on a pending approval."""
+        ...
+
+    @abstractmethod
+    async def expire_approval(self, approval_id: str) -> Optional[dict]:
+        """Mark a specific approval as expired."""
+        ...
+
+    @abstractmethod
+    async def expire_stale_approvals(self, timeout_seconds: int = 300) -> int:
+        """Mark all stale pending approvals as expired."""
+        ...

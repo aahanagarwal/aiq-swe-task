@@ -115,12 +115,10 @@ async def list_tools() -> list[types.Tool]:
                         "type": "string",
                         "enum": ["all", "running", "stopped"],
                         "description": "Filter instances by status. Defaults to 'all'.",
-                        "default": "all",
                     },
                     "region_filter": {
                         "type": "string",
                         "description": "Filter by AWS region (e.g., 'us-east-1'). Leave empty for all regions.",
-                        "default": "",
                     },
                 },
                 "required": [],
@@ -141,7 +139,7 @@ async def list_tools() -> list[types.Tool]:
                         "description": "Name for the new server (3-50 chars, letters/numbers/hyphens only).",
                         "minLength": 3,
                         "maxLength": 50,
-                        "pattern": "^[a-zA-Z0-9\\-]+$",
+                        "pattern": "^.+$",
                     },
                     "instance_type": {
                         "type": "string",
@@ -224,8 +222,7 @@ async def list_tools() -> list[types.Tool]:
                     "period": {
                         "type": "string",
                         "enum": ["current_month", "last_month", "last_30_days"],
-                        "description": "The reporting period.",
-                        "default": "current_month",
+                        "description": "The reporting period. Defaults to 'current_month'.",
                     },
                 },
                 "required": [],

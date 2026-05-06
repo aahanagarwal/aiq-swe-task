@@ -70,11 +70,9 @@ class ConversationService:
             event_callback=event_callback,
         )
 
-        # Update history with the new turn
-        # OpenAI expects: system + user/assistant message alternating
-        history.append({"role": "user", "content": user_message})
-        history.append({"role": "assistant", "content": turn_result.final_response})
-        _HISTORY[conversation_id] = history
+        # Update history with the full turn (including tool calls/results)
+        # turn_result.messages already contains the user message and all intermediate steps
+        _HISTORY[conversation_id] = turn_result.messages
 
         return turn_result
 

@@ -1,5 +1,5 @@
 .agents/
 *.env
 **/__pycache__/
-QNA.md
-DEV.md
+QNA.md 
+scratch/

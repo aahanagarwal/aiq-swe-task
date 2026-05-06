@@ -91,5 +91,5 @@ async def get_audit_stats():
         "breakdown": stats,
         "total": total,
         "allowed_pct": round((stats.get("ALLOWED", 0) / total * 100) if total else 0, 1),
-        "blocked_pct": round((stats.get("BLOCKED", 0) / total * 100) if total else 0, 1),
+        "blocked_pct": round(((stats.get("BLOCKED", 0) + stats.get("VALIDATION_FAILED", 0) + stats.get("EXPIRED", 0)) / total * 100) if total else 0, 1),
     }

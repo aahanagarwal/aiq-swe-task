@@ -28,7 +28,8 @@ header[data-testid="stHeader"], [data-testid="stHeader"] { display: none !import
 </style>
 """, unsafe_allow_html=True)
 
-API_BASE = "http://localhost:8000"
+import os
+API_BASE = os.getenv("API_BASE_URL", "http://localhost:8000")
 
 
 # ---------------------------------------------------------------------------
@@ -163,68 +164,86 @@ with col_chat:
                     unsafe_allow_html=True
                 )
 
+        # Check if the last message was from the user (meaning we need to stream the agent's response)
+        if st.session_state.messages and st.session_state.messages[-1]["role"] == "user":
+            # Call the API using SSE
+            with st.status("Agent is working...", expanded=True) as status:
+                try:
+                    payload = {
+                        "message": st.session_state.messages[-1]["content"],
+                        "conversation_id": st.session_state.conversation_id,
+                    }
+                    st.write("Streaming execution trace...")
+                    
+                    with httpx.Client() as client:
+                        with client.stream("POST", f"{API_BASE}/api/chat/stream", json=payload, timeout=300.0) as resp:
+                            resp.raise_for_status()
+                            for line in resp.iter_lines():
+                                if line.startswith("data: "):
+                                    data_str = line[6:]
+                                    data = json.loads(data_str)
+                                    
+                                    if data["type"] == "event":
+                                        st.session_state.events.append(data["data"])
+                                        # Update UI live!
+                                        render_trace(trace_placeholder, st.session_state.events, st.session_state.get("last_metrics"))
+                                        
+                                    elif data["type"] == "final":
+                                        final_resp = data["data"]
+                                        st.session_state.conversation_id = final_resp["conversation_id"]
+                                        st.session_state.messages.append({
+                                            "role": "assistant",
+                                            "content": final_resp["response"],
+                                        })
+                                        st.session_state.last_metrics = {
+                                            "tools": final_resp.get("total_tool_calls", 0),
+                                            "blocked": final_resp.get("blocked_calls", 0),
+                                            "tokens": final_resp.get("input_tokens", 0) + final_resp.get("output_tokens", 0),
+                                            "cost": final_resp.get("estimated_cost_usd", 0),
+                                        }
+                                        render_trace(trace_placeholder, st.session_state.events, st.session_state.last_metrics)
+                                        
+                                    elif data["type"] == "error":
+                                        st.error(f"Error from agent: {data['data']}")
+
+                    status.update(label="Complete!", state="complete", expanded=False)
+
+                except httpx.ConnectError:
+                    status.update(label="Error", state="error", expanded=False)
+                    st.toast("❌ Cannot connect to the API. Make sure the backend is running on port 8000.", icon="❌")
+                except httpx.HTTPStatusError as exc:
+                    status.update(label="Error", state="error", expanded=False)
+                    st.toast(f"❌ API error: {exc.response.status_code}", icon="❌")
+                except Exception as exc:
+                    status.update(label="Error", state="error", expanded=False)
+                    st.toast(f"❌ Unexpected error: {exc}", icon="❌")
+            st.rerun()
+
+    # Check for pending approvals to disable chat input
+    is_pending = False
+    if st.session_state.conversation_id:
+        try:
+            resp = httpx.get(f"{API_BASE}/api/approvals/pending", timeout=2.0)
+            if resp.status_code == 200:
+                pending = resp.json()
+                if any(p.get("conversation_id") == st.session_state.conversation_id for p in pending):
+                    is_pending = True
+        except:
+            pass
+
     # Chat input
-    user_input = st.chat_input("Ask the agent anything... (e.g., 'List my cloud instances')")
+    user_input = st.chat_input("Ask the agent anything... (e.g., 'List my cloud instances')", disabled=is_pending)
 
     if user_input:
         # Add user message to display
         st.session_state.messages.append({"role": "user", "content": user_input})
         st.session_state.events = [] # Clear trace for new turn
-        render_trace(trace_placeholder, st.session_state.events, st.session_state.get("last_metrics"))
-
-        # Call the API using SSE
-        with st.status("Agent is working...", expanded=True) as status:
-            try:
-                payload = {
-                    "message": user_input,
-                    "conversation_id": st.session_state.conversation_id,
-                }
-                st.write("Streaming execution trace...")
-                
-                with httpx.Client() as client:
-                    with client.stream("POST", f"{API_BASE}/api/chat/stream", json=payload, timeout=300.0) as resp:
-                        resp.raise_for_status()
-                        for line in resp.iter_lines():
-                            if line.startswith("data: "):
-                                data_str = line[6:]
-                                data = json.loads(data_str)
-                                
-                                if data["type"] == "event":
-                                    st.session_state.events.append(data["data"])
-                                    # Update UI live!
-                                    render_trace(trace_placeholder, st.session_state.events, st.session_state.get("last_metrics"))
-                                    
-                                elif data["type"] == "final":
-                                    final_resp = data["data"]
-                                    st.session_state.conversation_id = final_resp["conversation_id"]
-                                    st.session_state.messages.append({
-                                        "role": "assistant",
-                                        "content": final_resp["response"],
-                                    })
-                                    st.session_state.last_metrics = {
-                                        "tools": final_resp.get("total_tool_calls", 0),
-                                        "blocked": final_resp.get("blocked_calls", 0),
-                                        "tokens": final_resp.get("input_tokens", 0) + final_resp.get("output_tokens", 0),
-                                        "cost": final_resp.get("estimated_cost_usd", 0),
-                                    }
-                                    render_trace(trace_placeholder, st.session_state.events, st.session_state.last_metrics)
-                                    
-                                elif data["type"] == "error":
-                                    st.error(f"Error from agent: {data['data']}")
-
-                status.update(label="Complete!", state="complete", expanded=False)
-
-            except httpx.ConnectError:
-                status.update(label="Error", state="error", expanded=False)
-                st.toast("❌ Cannot connect to the API. Make sure the backend is running on port 8000.", icon="❌")
-            except httpx.HTTPStatusError as exc:
-                status.update(label="Error", state="error", expanded=False)
-                st.toast(f"❌ API error: {exc.response.status_code}", icon="❌")
-            except Exception as exc:
-                status.update(label="Error", state="error", expanded=False)
-                st.toast(f"❌ Unexpected error: {exc}", icon="❌")
-
+        # Reset cost metrics on every run (Issue 5)
+        st.session_state.last_metrics = {"tools": 0, "blocked": 0, "tokens": 0, "cost": 0.0}
+        render_trace(trace_placeholder, st.session_state.events, st.session_state.last_metrics)
         st.rerun()
+
+
 
 # ---------------------------------------------------------------------------
 # Sidebar — suggested prompts

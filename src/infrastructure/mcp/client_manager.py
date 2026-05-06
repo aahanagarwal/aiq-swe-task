@@ -24,6 +24,8 @@ import asyncio
 import json
 import logging
 import os
+import shutil
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -145,8 +147,9 @@ class MCPClientManager:
 
     async def add_server(self, config: MCPServerConfig) -> None:
         """Dynamically add and connect a new server at runtime."""
-        self._configs.append(config)
+        # Connect first — if it fails, it raises and we don't add to configs
         await self._connect_server(config)
+        self._configs.append(config)
         logger.info("Successfully added dynamic server: %s", config.server_id)
 
     async def _connect_server(self, config: MCPServerConfig) -> None:
@@ -161,13 +164,23 @@ class MCPClientManager:
         Launch a stdio MCP server subprocess and establish a ClientSession.
         The session is kept alive for the application lifetime.
         """
+        import sys
+        if sys.platform == "win32":
+            await self._connect_stdio_win32(config)
+        else:
+            await self._connect_stdio_native(config)
+
+    async def _connect_stdio_native(self, config: MCPServerConfig) -> None:
+        executable = shutil.which(config.command)
+        if not executable:
+            raise FileNotFoundError(f"MCP server command not found: {config.command}")
+
         params = StdioServerParameters(
-            command=config.command,
+            command=executable,
             args=config.args,
             env={**os.environ, **config.env},
         )
 
-        # We use an asynccontextmanager stack to keep the session alive
         from contextlib import AsyncExitStack
         stack = AsyncExitStack()
         self._exit_stacks[config.server_id] = stack
@@ -181,7 +194,145 @@ class MCPClientManager:
         await session.initialize()
         self._sessions[config.server_id] = session
 
-        # Discover tools from this server
+        await self._discover_tools(session, config)
+
+    async def _connect_stdio_win32(self, config: MCPServerConfig) -> None:
+        import subprocess
+        import threading
+        import asyncio
+        import anyio
+        from mcp.types import JSONRPCMessage
+        from contextlib import AsyncExitStack
+
+        logger.info("Connecting to MCP server '%s' using Windows stdio workaround...", config.server_id)
+        stack = AsyncExitStack()
+        self._exit_stacks[config.server_id] = stack
+
+        try:
+            # Resolve the command path
+            executable = shutil.which(config.command)
+            if not executable:
+                raise FileNotFoundError(f"MCP server command not found: {config.command}")
+
+            # Launch process with unbuffered binary I/O
+            process = subprocess.Popen(
+                [executable] + config.args,
+                env={
+                    **os.environ, 
+                    **config.env, 
+                    "PYTHONIOENCODING": "utf-8",
+                    "PYTHONUNBUFFERED": "1"
+                },
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+        except Exception as e:
+            logger.error("Failed to launch MCP subprocess '%s': %s", config.server_id, e)
+            raise
+
+        @stack.push_async_callback
+        async def close_process():
+            logger.debug("Closing MCP subprocess '%s'...", config.server_id)
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+        # Streams for ClientSession
+        read_stream_writer, read_stream = anyio.create_memory_object_stream(100)
+        write_stream, write_stream_reader = anyio.create_memory_object_stream(100)
+
+        loop = asyncio.get_running_loop()
+
+        def stdout_reader():
+            """Background thread to read from process.stdout and push to anyio stream."""
+            logger.debug("Started stdout reader for '%s'", config.server_id)
+            try:
+                for line in process.stdout:
+                    if not line:
+                        break
+                    
+                    msg_str = line.decode('utf-8').strip()
+                    if not msg_str:
+                        continue
+                    
+                    try:
+                        msg = JSONRPCMessage.model_validate_json(msg_str)
+                        loop.call_soon_threadsafe(
+                            lambda m=msg: asyncio.create_task(read_stream_writer.send(m))
+                        )
+                    except Exception as e:
+                        logger.error("Error parsing MCP message from '%s': %s. Raw content: %s", config.server_id, e, msg_str)
+                        loop.call_soon_threadsafe(
+                            lambda err=e: asyncio.create_task(read_stream_writer.send(err))
+                        )
+            except Exception as e:
+                logger.error("Stdout reader thread for '%s' failed: %s", config.server_id, e)
+            finally:
+                logger.debug("Stdout reader for '%s' exiting", config.server_id)
+                loop.call_soon_threadsafe(
+                    lambda: asyncio.create_task(read_stream_writer.aclose())
+                )
+
+        def stderr_reader():
+            """Background thread to read from process.stderr and log it."""
+            try:
+                for line in process.stderr:
+                    if not line:
+                        break
+                    err_msg = line.decode('utf-8').strip()
+                    if err_msg:
+                        logger.warning("MCP Server '%s' STDERR: %s", config.server_id, err_msg)
+            except Exception:
+                pass
+
+        t_stdout = threading.Thread(target=stdout_reader, daemon=True, name=f"mcp-stdout-{config.server_id}")
+        t_stderr = threading.Thread(target=stderr_reader, daemon=True, name=f"mcp-stderr-{config.server_id}")
+        t_stdout.start()
+        t_stderr.start()
+
+        async def stdin_writer():
+            """Async task in main loop to read from anyio stream and write to process.stdin."""
+            logger.debug("Started stdin writer for '%s'", config.server_id)
+            try:
+                async with write_stream_reader:
+                    async for message in write_stream_reader:
+                        json_data = message.model_dump_json(by_alias=True, exclude_none=True) + "\n"
+                        try:
+                            def write_and_flush():
+                                process.stdin.write(json_data.encode('utf-8'))
+                                process.stdin.flush()
+                            await anyio.to_thread.run_sync(write_and_flush)
+                        except (BrokenPipeError, OSError) as e:
+                            logger.error("Stdin writer for '%s' failed (pipe closed): %s", config.server_id, e)
+                            break
+            except anyio.ClosedResourceError:
+                logger.debug("Stdin writer for '%s' stream closed", config.server_id)
+            except Exception as e:
+                logger.error("Stdin writer for '%s' failed unexpectedly: %s", config.server_id, e)
+
+        # Use a task group to manage the background writer
+        tg = await stack.enter_async_context(anyio.create_task_group())
+        tg.start_soon(stdin_writer)
+
+        # Establish MCP session over our proxied streams
+        session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+        
+        # Timeout for initialization to prevent hanging (increased for Windows/npx)
+        try:
+            with anyio.fail_after(60):
+                await session.initialize()
+        except TimeoutError:
+            logger.error("MCP session initialization for '%s' timed out", config.server_id)
+            raise
+
+        self._sessions[config.server_id] = session
+        await self._discover_tools(session, config)
+
+    async def _discover_tools(self, session: ClientSession, config: MCPServerConfig) -> None:
         tools_response = await session.list_tools()
         for tool in tools_response.tools:
             discovered = DiscoveredTool(
@@ -191,19 +342,11 @@ class MCPClientManager:
             )
             self._discovered_tools.append(discovered)
 
-            # Register in the routing index (first server wins on collision)
             if tool.name not in self._tool_index:
                 self._tool_index[tool.name] = config.server_id
-                logger.debug(
-                    "Discovered tool: '%s' on server '%s'",
-                    tool.name, config.server_id
-                )
+                logger.debug("Discovered tool: '%s' on server '%s'", tool.name, config.server_id)
             else:
-                logger.warning(
-                    "Tool name collision: '%s' already registered from server '%s'. "
-                    "Server '%s' tool ignored.",
-                    tool.name, self._tool_index[tool.name], config.server_id
-                )
+                logger.warning("Tool name collision: '%s' already registered from server '%s'. Server '%s' tool ignored.", tool.name, self._tool_index[tool.name], config.server_id)
 
     def list_all_tools(self) -> List[DiscoveredTool]:
         """Return all tools discovered across all connected servers."""
@@ -296,15 +439,15 @@ def build_server_configs_from_env() -> List[MCPServerConfig]:
         server_id="cloud_provisioner",
         display_name="Cloud Infrastructure Provisioner",
         transport="stdio",
-        command="python",
-        args=["-m", "src.mcp_servers.cloud_provisioner.server"],
+        command=sys.executable,
+        args=["-u", "-m", "src.mcp_servers.cloud_provisioner.server"],
     ))
 
-    # --- Official SQLite MCP (optional, requires uvx / npm install) ---
-    sqlite_cmd = os.getenv("SQLITE_MCP_COMMAND", "uvx")
+    # --- Official SQLite MCP (optional, requires Node.js/npx or uvx) ---
+    sqlite_cmd = os.getenv("SQLITE_MCP_COMMAND", "npx")
     sqlite_args_str = os.getenv(
         "SQLITE_MCP_ARGS",
-        "mcp-server-sqlite --db-path ./data/mcp_sqlite.db"
+        "-y @modelcontextprotocol/server-sqlite --db-path ./data/mcp_sqlite.db"
     )
     sqlite_args = sqlite_args_str.split()
 
