@@ -18,10 +18,6 @@ services:
         value: "false"
       - key: APPROVAL_TIMEOUT_SECONDS
         value: "300"
-    disk:
-      name: agent-data
-      mountPath: /app/data
-      sizeGB: 1
 
   # 2. Frontend Web Service (Streamlit)
   - type: web
